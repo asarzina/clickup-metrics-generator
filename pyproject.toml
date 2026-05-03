@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clickup-metrics-generator"
+version = "0.1.0"
+description = "Generate markdown delivery metrics from clickup-timesheet-exporter CSV output."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Alessandro Sarzina" }]
+dependencies = []
+
+[project.scripts]
+clickup-metrics-generator = "clickup_metrics_generator.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
