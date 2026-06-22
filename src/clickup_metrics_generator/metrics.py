@@ -8,6 +8,8 @@ from statistics import mean
 
 from .config import MetricsConfig
 
+DATETIME_TEXT_FORMAT = "%Y-%m-%d %H:%M:%S"
+
 
 CLOSED_STATUSES = {"closed", "complete", "completed"}
 IN_PROGRESS_STATUSES = {"in progress", "doing", "progress"}
@@ -26,6 +28,7 @@ class TaskRecord:
     task_spent_ms: int | None
     tracked_ms: int = 0
     latest_stop_ms: int | None = None
+    earliest_start_ms: int | None = None
     developers: set[str] = field(default_factory=set)
 
     @property
@@ -90,8 +93,8 @@ def read_tasks(input_path: Path) -> list[TaskRecord]:
                     task_name=clean(row.get("Task Name")) or task_id,
                     project_name=project_name,
                     status=clean(row.get("Task Status")),
-                    due_ms=parse_int(row.get("Due Date")),
-                    start_ms=parse_int(row.get("Start Date")),
+                    due_ms=parse_ms_or_text(row.get("Due Date"), row.get("Due Date Text")),
+                    start_ms=parse_ms_or_text(row.get("Start Date"), row.get("Start Date Text")),
                     created_ms=parse_int(row.get("Date Created")),
                     estimate_ms=parse_int(row.get("Task Time Estimated")),
                     task_spent_ms=parse_int(row.get("Task Time Spent")),
@@ -99,7 +102,12 @@ def read_tasks(input_path: Path) -> list[TaskRecord]:
                 tasks[task_id] = task
 
             task.tracked_ms += parse_int(row.get("Time Tracked")) or 0
-            stop_ms = parse_int(row.get("Stop"))
+
+            entry_start_ms = parse_ms_or_text(row.get("Start"), row.get("Start Text"))
+            if entry_start_ms is not None and (task.earliest_start_ms is None or entry_start_ms < task.earliest_start_ms):
+                task.earliest_start_ms = entry_start_ms
+
+            stop_ms = parse_ms_or_text(row.get("Stop"), row.get("Stop Text"))
             if stop_ms is not None and (task.latest_stop_ms is None or stop_ms > task.latest_stop_ms):
                 task.latest_stop_ms = stop_ms
 
@@ -133,9 +141,11 @@ def summarize_project(project_name: str, tasks: list[TaskRecord]) -> MetricSumma
         if task.completion_ms is not None and task.created_ms is not None and task.completion_ms >= task.created_ms
     ]
     cycle_times = [
-        task.completion_ms - task.start_ms
+        task.completion_ms - start
         for task in completed
-        if task.completion_ms is not None and task.start_ms is not None and task.completion_ms >= task.start_ms
+        if task.completion_ms is not None
+        and (start := task.earliest_start_ms or task.start_ms) is not None
+        and task.completion_ms >= start
     ]
 
     estimate_total = sum(task.estimate_ms or 0 for task in completed)
@@ -159,7 +169,9 @@ def summarize_project(project_name: str, tasks: list[TaskRecord]) -> MetricSumma
         tasks_closed_count=len(closed_tasks),
         tasks_wip_count=len(wip_tasks),
         on_time_delivery_rate=(
-            len(completed_on_time) / len(completed) if completed else None
+            len(completed_on_time) / completed_with_due
+            if (completed_with_due := sum(1 for t in completed if t.due_ms is not None))
+            else None
         ),
         lead_time_mean_ms=mean(lead_times) if lead_times else None,
         cycle_time_mean_ms=mean(cycle_times) if cycle_times else None,
@@ -186,7 +198,7 @@ def render_report(
         "- Completed = status starting with `done` or in {closed, complete, completed}.",
         "- Completed date is inferred from the latest time-entry stop date for tasks with a completed status.",
         "- On-time delivery: `Stop` date <= `Due Date` (UTC day).",
-        "- Lead time = Stop - Date Created. Cycle time = Stop - Start Date.",
+        "- Lead time = Stop - Date Created. Cycle time = Stop - earliest time-entry Start (falls back to task Start Date).",
         "- Estimation accuracy uses summed tracked time from the source CSV; estimate uses `Task Time Estimated`.",
         "- Work in progress = status in {in progress, doing, progress}.",
         "",
@@ -299,6 +311,23 @@ def parse_int(value: object) -> int | None:
             return int(float(str(value).replace(",", ".")))
         except (TypeError, ValueError):
             return None
+
+
+def parse_datetime_text(value: object) -> int | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        dt = datetime.strptime(str(value).strip(), DATETIME_TEXT_FORMAT).replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_ms_or_text(ms_value: object, text_value: object = None) -> int | None:
+    result = parse_int(ms_value)
+    if result is not None:
+        return result
+    return parse_datetime_text(text_value)
 
 
 def clean(value: object) -> str:

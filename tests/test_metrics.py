@@ -7,9 +7,9 @@ from clickup_metrics_generator.metrics import generate_report, read_tasks, summa
 
 
 CSV_HEADER = (
-    "Username,Time Entry ID,Start,Stop,Time Tracked,Space Name,Folder Name,"
-    "Task ID,Parent Task ID,Task Name,Task Status,Due Date,Start Date,Task Time Estimated,"
-    "Task Time Spent,Date Created\n"
+    "Username,Time Entry ID,Start,Start Text,Stop,Stop Text,Time Tracked,Space Name,Folder Name,"
+    "Task ID,Parent Task ID,Task Name,Task Status,Due Date,Due Date Text,Start Date,Start Date Text,"
+    "Task Time Estimated,Task Time Spent,Date Created\n"
 )
 
 
@@ -27,10 +27,11 @@ def row(
     spent: int,
     created: int,
     parent: str = "",
+    entry_start: int | str = 0,
 ) -> str:
     return (
-        f"{username},{entry_id},0,{stop},{tracked},Space,{project},{task_id},{parent},"
-        f"Task {task_id},{status},{due},{start},{estimate},{spent},{created}\n"
+        f"{username},{entry_id},{entry_start},,{stop},,{tracked},Space,{project},{task_id},{parent},"
+        f"Task {task_id},{status},{due},,{start},,{estimate},{spent},{created}\n"
     )
 
 
@@ -52,8 +53,8 @@ class MetricsTests(TestCase):
             source_path = source_dir / "2026-02.csv"
             source_path.write_text(
                 CSV_HEADER
-                + row("alice", "e1", 1_760_000_000_000, 7_200_000, "Project A", "t1", "complete", 1_760_086_400_000, 1_759_740_800_000, 7_200_000, 7_200_000, 1_759_654_400_000)
-                + row("bob", "e2", 1_760_100_000_000, 3_600_000, "Project A", "t2", "in progress", 1_760_200_000_000, 1_760_000_000_000, 3_600_000, 3_600_000, 1_759_900_000_000),
+                + row("alice", "e1", 1_760_000_000_000, 7_200_000, "Project A", "t1", "complete", 1_760_086_400_000, 1_759_740_800_000, 7_200_000, 7_200_000, 1_759_654_400_000, entry_start=1_759_900_000_000)
+                + row("bob", "e2", 1_760_100_000_000, 3_600_000, "Project A", "t2", "in progress", 1_760_200_000_000, 1_760_000_000_000, 3_600_000, 3_600_000, 1_759_900_000_000, entry_start=1_760_050_000_000),
                 encoding="utf-8",
             )
 
@@ -73,8 +74,8 @@ class MetricsTests(TestCase):
             source_path = Path(tmp) / "2026-02.csv"
             source_path.write_text(
                 CSV_HEADER
-                + "alice,e1,0,1760000000000,7200000,Space A,,t1,,Task,complete,"
-                "1760086400000,1759740800000,7200000,7200000,1759654400000\n",
+                + "alice,e1,1759900000000,,1760000000000,,7200000,Space A,,t1,,Task,complete,"
+                "1760086400000,,1759740800000,,7200000,7200000,1759654400000\n",
                 encoding="utf-8",
             )
 
