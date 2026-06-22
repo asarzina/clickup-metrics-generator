@@ -26,15 +26,15 @@ class TaskRecord:
     created_ms: int | None
     estimate_ms: int | None
     task_spent_ms: int | None
+    close_ms: int | None = None
     tracked_ms: int = 0
-    latest_stop_ms: int | None = None
     earliest_start_ms: int | None = None
     developers: set[str] = field(default_factory=set)
 
     @property
     def completion_ms(self) -> int | None:
         if is_completed_status(self.status):
-            return self.latest_stop_ms
+            return self.close_ms
         return None
 
     @property
@@ -51,10 +51,14 @@ class MetricSummary:
     tasks_closed_count: int
     tasks_wip_count: int
     on_time_delivery_rate: float | None
+    on_time_delivery_sample: int
     lead_time_mean_ms: float | None
+    lead_time_sample: int
     cycle_time_mean_ms: float | None
+    cycle_time_sample: int
     estimation_accuracy_ratio: float | None
     estimation_accuracy_label: str
+    estimation_accuracy_sample: int
     wip_by_developer: dict[str, int]
 
 
@@ -98,6 +102,7 @@ def read_tasks(input_path: Path) -> list[TaskRecord]:
                     created_ms=parse_int(row.get("Date Created")),
                     estimate_ms=parse_int(row.get("Task Time Estimated")),
                     task_spent_ms=parse_int(row.get("Task Time Spent")),
+                    close_ms=parse_ms_or_text(row.get("Close Date"), row.get("Close Date Text")),
                 )
                 tasks[task_id] = task
 
@@ -106,10 +111,6 @@ def read_tasks(input_path: Path) -> list[TaskRecord]:
             entry_start_ms = parse_ms_or_text(row.get("Start"), row.get("Start Text"))
             if entry_start_ms is not None and (task.earliest_start_ms is None or entry_start_ms < task.earliest_start_ms):
                 task.earliest_start_ms = entry_start_ms
-
-            stop_ms = parse_ms_or_text(row.get("Stop"), row.get("Stop Text"))
-            if stop_ms is not None and (task.latest_stop_ms is None or stop_ms > task.latest_stop_ms):
-                task.latest_stop_ms = stop_ms
 
             username = clean(row.get("Username")) or clean(row.get("User ID"))
             if username:
@@ -148,8 +149,9 @@ def summarize_project(project_name: str, tasks: list[TaskRecord]) -> MetricSumma
         and task.completion_ms >= start
     ]
 
-    estimate_total = sum(task.estimate_ms or 0 for task in completed)
-    tracked_total = sum(task.tracked_for_accuracy_ms for task in completed)
+    completed_with_estimate = [task for task in completed if (task.estimate_ms or 0) > 0]
+    estimate_total = sum(task.estimate_ms or 0 for task in completed_with_estimate)
+    tracked_total = sum(task.tracked_for_accuracy_ms for task in completed_with_estimate)
     ratio = tracked_total / estimate_total if estimate_total > 0 else None
 
     wip_tasks = [task for task in tasks if is_in_progress_status(task.status)]
@@ -161,6 +163,7 @@ def summarize_project(project_name: str, tasks: list[TaskRecord]) -> MetricSumma
         for developer in developers:
             wip_by_developer[developer] = wip_by_developer.get(developer, 0) + 1
 
+    completed_with_due = sum(1 for t in completed if t.due_ms is not None)
     return MetricSummary(
         project_name=project_name,
         tasks_completed_on_time=len(completed_on_time),
@@ -169,14 +172,16 @@ def summarize_project(project_name: str, tasks: list[TaskRecord]) -> MetricSumma
         tasks_closed_count=len(closed_tasks),
         tasks_wip_count=len(wip_tasks),
         on_time_delivery_rate=(
-            len(completed_on_time) / completed_with_due
-            if (completed_with_due := sum(1 for t in completed if t.due_ms is not None))
-            else None
+            len(completed_on_time) / completed_with_due if completed_with_due else None
         ),
+        on_time_delivery_sample=completed_with_due,
         lead_time_mean_ms=mean(lead_times) if lead_times else None,
+        lead_time_sample=len(lead_times),
         cycle_time_mean_ms=mean(cycle_times) if cycle_times else None,
+        cycle_time_sample=len(cycle_times),
         estimation_accuracy_ratio=ratio,
         estimation_accuracy_label=estimation_accuracy_label(ratio),
+        estimation_accuracy_sample=len(completed_with_estimate),
         wip_by_developer=dict(sorted(wip_by_developer.items())),
     )
 
@@ -196,9 +201,9 @@ def render_report(
         "",
         "- Subtasks (rows with `Parent Task ID`) are excluded.",
         "- Completed = status starting with `done` or in {closed, complete, completed}.",
-        "- Completed date is inferred from the latest time-entry stop date for tasks with a completed status.",
-        "- On-time delivery: `Stop` date <= `Due Date` (UTC day).",
-        "- Lead time = Stop - Date Created. Cycle time = Stop - earliest time-entry Start (falls back to task Start Date).",
+        "- Completed date = `Close Date` field from the source CSV.",
+        "- On-time delivery: `Close Date` <= `Due Date` (UTC day). Tasks without `Close Date` or `Due Date` are excluded.",
+        "- Lead time = Close Date - Date Created. Cycle time = Close Date - earliest time-entry Start (falls back to task Start Date).",
         "- Estimation accuracy uses summed tracked time from the source CSV; estimate uses `Task Time Estimated`.",
         "- Work in progress = status in {in progress, doing, progress}.",
         "",
@@ -222,12 +227,13 @@ def render_summary(heading: str, summary: MetricSummary) -> list[str]:
         f"| Tasks done | {summary.tasks_done_count} |",
         f"| Tasks closed | {summary.tasks_closed_count} |",
         f"| Tasks in progress (WIP) | {summary.tasks_wip_count} |",
-        f"| On-time delivery rate | {format_percent(summary.on_time_delivery_rate)} |",
-        f"| Lead time (mean) | {format_duration_days(summary.lead_time_mean_ms)} |",
-        f"| Cycle time | {format_duration_days(summary.cycle_time_mean_ms)} |",
+        f"| On-time delivery rate | {format_percent(summary.on_time_delivery_rate)} ({summary.on_time_delivery_sample} tasks) |",
+        f"| Lead time (mean) | {format_duration_days(summary.lead_time_mean_ms)} ({summary.lead_time_sample} tasks) |",
+        f"| Cycle time | {format_duration_days(summary.cycle_time_mean_ms)} ({summary.cycle_time_sample} tasks) |",
         (
             "| Estimation accuracy (time tracked / estimate) | "
-            f"{format_ratio(summary.estimation_accuracy_ratio)} - {summary.estimation_accuracy_label} |"
+            f"{format_ratio(summary.estimation_accuracy_ratio)} - {summary.estimation_accuracy_label}"
+            f" ({summary.estimation_accuracy_sample} tasks) |"
         ),
         "",
         "### Work in Progress per Developer",
